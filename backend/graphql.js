@@ -1,6 +1,12 @@
 
 const { buildSchema, graphql } = require("graphql");
 
+const allowedBookStatus = [
+    "disponivel",
+    "emprestado",
+    "danificado"
+];
+
 const schema = buildSchema(`
     type Book {
         id: Int!
@@ -11,7 +17,7 @@ const schema = buildSchema(`
     }
 
     type Query {
-        books: [Book!]!
+        books(limit: Int = 50): [Book!]!
         book(id: Int!): Book
     }
 
@@ -24,120 +30,106 @@ const schema = buildSchema(`
     }
 `);
 
+function formatBook(book) {
+    return {
+        id: book.id,
+        name: book.name,
+        author: book.author.name,
+        status: book.status,
+        createdAt: book.createdAt.toISOString()
+    };
+}
+
 function createRoot(prisma) {
     return {
-        // Consultar todos os livros
-        books: async () => {
+        books: async ({ limit = 50 }) => {
+            if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+                throw new Error("O limite deve estar entre 1 e 100.");
+            }
+
             const books = await prisma.book.findMany({
-                include: {
-                    author: true
-                }
+                take: limit,
+                orderBy: { id: "desc" },
+                include: { author: true }
             });
 
-            return books.map(book => ({
-                id: book.id,
-                name: book.name,
-                author: book.author.name,
-                status: book.status,
-                createdAt: book.createdAt.toISOString()
-            }));
+            return books.map(formatBook);
         },
 
-        // Consultar um livro pelo ID
         book: async ({ id }) => {
-            if (id <= 0) {
-                throw new Error("O id deve ser um inteiro positivo");
+            if (!Number.isSafeInteger(id) || id <= 0) {
+                throw new Error("O ID deve ser um inteiro positivo.");
             }
 
             const book = await prisma.book.findUnique({
                 where: { id },
-                include: {
-                    author: true
-                }
+                include: { author: true }
             });
 
             if (!book) {
-                throw new Error(`Não existe livro com id ${id}`);
+                throw new Error("Livro não encontrado.");
             }
 
-            return {
-                id: book.id,
-                name: book.name,
-                author: book.author.name,
-                status: book.status,
-                createdAt: book.createdAt.toISOString()
-            };
+            return formatBook(book);
         },
 
-        // Criar um livro
-        
-createBook: async ({ name, author, status }) => {
-    if (typeof name !== "string" || name.trim() === "") {
-        throw new Error("O nome do livro é obrigatório");
-    }
+        createBook: async ({ name, author, status }) => {
+            if (
+                typeof name !== "string" ||
+                !name.trim() ||
+                name.trim().length > 120
+            ) {
+                throw new Error("Nome do livro inválido.");
+            }
 
-    if (typeof author !== "string" || author.trim() === "") {
-        throw new Error("O autor do livro é obrigatório");
-    }
+            if (
+                typeof author !== "string" ||
+                !author.trim() ||
+                author.trim().length > 120
+            ) {
+                throw new Error("Nome do autor inválido.");
+            }
 
-    const allowedBookStatus = [
-        "disponivel",
-        "emprestado",
-        "danificado"
-    ];
+            if (!allowedBookStatus.includes(status)) {
+                throw new Error("Estado do livro inválido.");
+            }
 
-    if (!allowedBookStatus.includes(status)) {
-        throw new Error(
-            "Status inválido: use disponivel, emprestado ou danificado"
-        );
-    }
+            const bookName = name.trim();
+            const authorName = author.trim();
 
-    const bookName = name.trim();
-    const authorName = author.trim();
+            try {
+                const book = await prisma.$transaction(async (tx) => {
+                    const foundAuthor = await tx.author.upsert({
+                        where: {
+                            nameNormalized: authorName.toLowerCase()
+                        },
+                        update: {},
+                        create: {
+                            name: authorName,
+                            nameNormalized: authorName.toLowerCase()
+                        }
+                    });
 
-    try {
-        const book = await prisma.$transaction(async (tx) => {
-            const foundAuthor = await tx.author.upsert({
-                where: {
-                    nameNormalized: authorName.toLowerCase()
-                },
-                update: {},
-                create: {
-                    name: authorName,
-                    nameNormalized: authorName.toLowerCase()
+                    return tx.book.create({
+                        data: {
+                            name: bookName,
+                            nameNormalized: bookName.toLowerCase(),
+                            status,
+                            authorId: foundAuthor.id
+                        },
+                        include: { author: true }
+                    });
+                });
+
+                return formatBook(book);
+            } catch (error) {
+                if (error.code === "P2002") {
+                    throw new Error("Já existe um livro com este nome.");
                 }
-            });
 
-            return await tx.book.create({
-                data: {
-                    name: bookName,
-                    nameNormalized: bookName.toLowerCase(),
-                    status,
-                    authorId: foundAuthor.id
-                },
-                include: {
-                    author: true
-                }
-            });
-        });
-
-        return {
-            id: book.id,
-            name: book.name,
-            author: book.author.name,
-            status: book.status,
-            createdAt: book.createdAt.toISOString()
-        };
-
-    } catch (error) {
-        if (error.code === "P2002") {
-            throw new Error("Já existe um livro com este nome.");
+                throw error;
+            }
         }
-
-        throw error;
-    }
-}
-
     };
 }
 

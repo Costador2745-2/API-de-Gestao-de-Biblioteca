@@ -1,4 +1,3 @@
-
 generator client {
   provider = "prisma-client-js"
 }
@@ -8,17 +7,36 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum Role {
+  USER
+  ADMIN
+}
+
+model User {
+  id              Int      @id @default(autoincrement())
+  email           String
+  emailNormalized String   @unique
+  passwordHash    String
+  role            Role     @default(USER)
+  createdAt       DateTime @default(now())
+
+  items Item[]
+}
+
 model Item {
   id   Int    @id @default(autoincrement())
   name String
+
+  userId Int?
+  user   User? @relation(fields: [userId], references: [id], onDelete: Restrict)
 }
 
 model Author {
   id             Int      @id @default(autoincrement())
   name           String
   nameNormalized String   @unique
-  books           Book[]
-  createdAt       DateTime @default(now())
+  books          Book[]
+  createdAt      DateTime @default(now())
 }
 
 model Book {
