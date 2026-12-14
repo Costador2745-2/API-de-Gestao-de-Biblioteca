@@ -1,161 +1,580 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { api } from './services/api.js';
-import Modal from './components/Modal.jsx';
-import Alert from './components/Alert.jsx';
-import Spinner from './components/Spinner.jsx';
 
-const EMPTY_ITEM = { name: '' };
-const EMPTY_BOOK = { name: '', author: '', status: 'disponivel' };
-const STATUS_LABELS = { disponivel: 'Disponível', emprestado: 'Emprestado', danificado: 'Danificado' };
+import { useCallback, useEffect, useState } from 'react';
+import { api, ApiError } from './services/api.js';
+
+const initialForm = {
+  name: '',
+  author: '',
+  status: 'disponivel'
+};
 
 export default function App() {
-  const [resource, setResource] = useState('books');
-  const [records, setRecords] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [authenticated, setAuthenticated] = useState(api.isAuthenticated());
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [loadingLogin, setLoadingLogin] = useState(false);
+
+  const [books, setBooks] = useState([]);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('todos');
-  const [modal, setModal] = useState(null);
-  const [selected, setSelected] = useState(null);
-  const [form, setForm] = useState(EMPTY_BOOK);
-  const [fieldError, setFieldError] = useState('');
-  const [saving, setSaving] = useState(false);
-  const isBooks = resource === 'books';
 
-  const loadRecords = useCallback(async () => {
+  const [editingId, setEditingId] = useState(null);
+  const [form, setForm] = useState(initialForm);
+  const [showForm, setShowForm] = useState(false);
+
+  const loadBooks = useCallback(async () => {
     setLoading(true);
     setError('');
+
     try {
-      const data = isBooks ? await api.listBooks() : await api.listItems(search.trim());
-      setRecords(Array.isArray(data) ? data : []);
+      const data = await api.listBooks();
+      setBooks(Array.isArray(data) ? data : data?.books || []);
     } catch (err) {
-      setError(err.message || 'Ocorreu um erro ao carregar os registos.');
-      setRecords([]);
+      setError(err.message || 'Não foi possível carregar os livros.');
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthenticated(false);
+      }
     } finally {
       setLoading(false);
     }
-  }, [isBooks, search]);
+  }, []);
 
-  useEffect(() => { loadRecords(); }, [loadRecords]);
-  useEffect(() => { setSearch(''); setStatusFilter('todos'); setNotice(''); }, [resource]);
+  useEffect(() => {
+    if (authenticated) loadBooks();
+  }, [authenticated, loadBooks]);
 
-  const visibleRecords = useMemo(() => {
-    let result = records;
-    if (isBooks && search.trim()) {
-      const term = search.trim().toLocaleLowerCase('pt-PT');
-      result = result.filter((book) => `${book.name} ${book.author}`.toLocaleLowerCase('pt-PT').includes(term));
-    }
-    if (isBooks && statusFilter !== 'todos') result = result.filter((book) => book.status === statusFilter);
-    return result;
-  }, [records, search, statusFilter, isBooks]);
+  useEffect(() => {
+    const handleLogout = () => {
+      setAuthenticated(false);
+      setBooks([]);
+    };
 
-  function openCreate() {
-    setForm(isBooks ? { ...EMPTY_BOOK } : { ...EMPTY_ITEM });
-    setFieldError(''); setModal('create');
-  }
+    window.addEventListener('auth:logout', handleLogout);
+    return () => window.removeEventListener('auth:logout', handleLogout);
+  }, []);
 
-  function openEdit(record) {
-    setForm(isBooks
-      ? { name: record.name || '', author: record.author || '', status: record.status || 'disponivel' }
-      : { name: record.name || '' });
-    setFieldError(''); setModal('edit'); setSelected(record);
-  }
-
-  async function openDetails(record) {
-    setSelected(record); setModal('detail'); setFieldError('');
-    try {
-      const full = isBooks ? await api.getBook(record.id) : await api.getItem(record.id);
-      setSelected(full);
-    } catch (err) {
-      setModal(null); setError(err.message);
-    }
-  }
-
-  async function submitForm(event) {
+  async function handleLogin(event) {
     event.preventDefault();
-    setFieldError('');
-    if (!form.name.trim()) { setFieldError('O nome é obrigatório.'); return; }
-    if (isBooks && !form.author.trim()) { setFieldError('O autor é obrigatório.'); return; }
-    if (isBooks && !['disponivel', 'emprestado', 'danificado'].includes(form.status)) {
-      setFieldError('Seleciona um estado válido.'); return;
-    }
-    setSaving(true);
+    setLoginError('');
+    setLoadingLogin(true);
+
     try {
-      const payload = isBooks
-        ? { name: form.name.trim(), author: form.author.trim(), status: form.status }
-        : { name: form.name.trim() };
-      if (modal === 'create') {
-        if (isBooks) await api.createBook(payload); else await api.createItem(payload);
-        setNotice(isBooks ? 'Livro criado com sucesso.' : 'Item criado com sucesso.');
-      } else {
-        if (isBooks) await api.updateBook(selected.id, payload); else await api.updateItem(selected.id, payload);
-        setNotice(isBooks ? 'Livro atualizado com sucesso.' : 'Item atualizado com sucesso.');
-      }
-      setModal(null); setSelected(null); await loadRecords();
+      await api.login(email.trim(), password);
+      setAuthenticated(true);
+      setPassword('');
     } catch (err) {
-      setFieldError(err.message || 'Não foi possível guardar o registo.');
-    } finally { setSaving(false); }
+      setLoginError(
+        err.message || 'Email ou password incorretos.'
+      );
+    } finally {
+      setLoadingLogin(false);
+    }
   }
 
-  async function deleteRecord(record) {
-    const label = isBooks ? 'o livro' : 'o item';
-    if (!window.confirm(`Tens a certeza de que pretendes eliminar ${label} “${record.name}”? Esta ação não pode ser anulada.`)) return;
-    setError(''); setNotice('');
+  async function handleLogout() {
     try {
-      if (isBooks) await api.deleteBook(record.id); else await api.deleteItem(record.id);
-      setNotice(isBooks ? 'Livro eliminado com sucesso.' : 'Item eliminado com sucesso.');
-      if (modal === 'detail') setModal(null);
-      await loadRecords();
-    } catch (err) { setError(err.message); }
+      await api.logout();
+    } catch {
+      // A sessão é terminada localmente mesmo que a API falhe.
+    }
+
+    setAuthenticated(false);
+    setBooks([]);
+    setNotice('');
+    setError('');
   }
 
-  const countLabel = isBooks ? 'livros' : 'items';
+  function openCreateForm() {
+    setEditingId(null);
+    setForm(initialForm);
+    setShowForm(true);
+    setError('');
+  }
+
+  function openEditForm(book) {
+    setEditingId(book.id);
+    setForm({
+      name: book.name || '',
+      author: book.author || '',
+      status: book.status || 'disponivel'
+    });
+    setShowForm(true);
+    setError('');
+  }
+
+  function closeForm() {
+    setShowForm(false);
+    setEditingId(null);
+    setForm(initialForm);
+  }
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    setError('');
+    setNotice('');
+
+    const payload = {
+      name: form.name.trim(),
+      author: form.author.trim(),
+      status: form.status
+    };
+
+    if (!payload.name || !payload.author) {
+      setError('Preenche o nome do livro e o autor.');
+      return;
+    }
+
+    try {
+      if (editingId !== null) {
+        await api.updateBook(editingId, payload);
+        setNotice('Livro atualizado com sucesso.');
+      } else {
+        await api.createBook(payload);
+        setNotice('Livro criado com sucesso.');
+      }
+
+      closeForm();
+      await loadBooks();
+    } catch (err) {
+      setError(err.message || 'Não foi possível guardar o livro.');
+    }
+  }
+
+  async function handleDelete(book) {
+    const confirmed = window.confirm(
+      `Tens a certeza de que pretendes eliminar "${book.name}"?`
+    );
+
+    if (!confirmed) return;
+
+    setError('');
+    setNotice('');
+
+    try {
+      await api.deleteBook(book.id);
+      setNotice('Livro eliminado com sucesso.');
+      await loadBooks();
+    } catch (err) {
+      setError(err.message || 'Não foi possível eliminar o livro.');
+    }
+  }
+
+  const filteredBooks = books.filter((book) => {
+    const searchText = search.trim().toLowerCase();
+
+    const matchesSearch =
+      !searchText ||
+      book.name?.toLowerCase().includes(searchText) ||
+      book.author?.toLowerCase().includes(searchText);
+
+    const matchesStatus =
+      statusFilter === 'todos' || book.status === statusFilter;
+
+    return matchesSearch && matchesStatus;
+  });
+
+  if (!authenticated) {
+    return (
+      <main style={styles.loginPage}>
+        <form onSubmit={handleLogin} style={styles.loginCard}>
+          <h1 style={styles.heading}>Biblioteca</h1>
+          <p style={styles.subtitle}>Inicia sessão para aceder à biblioteca.</p>
+
+          <label style={styles.label} htmlFor="email">
+            Email
+          </label>
+          <input
+            id="email"
+            type="email"
+            autoComplete="username"
+            required
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            style={styles.input}
+          />
+
+          <label style={styles.label} htmlFor="password">
+            Password
+          </label>
+          <input
+            id="password"
+            type="password"
+            autoComplete="current-password"
+            required
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            style={styles.input}
+          />
+
+          {loginError && (
+            <p role="alert" style={styles.error}>
+              {loginError}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            disabled={loadingLogin}
+            style={styles.primaryButton}
+          >
+            {loadingLogin ? 'A entrar...' : 'Iniciar sessão'}
+          </button>
+        </form>
+      </main>
+    );
+  }
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand"><div className="brand-mark">B</div><div><strong>Biblioteca</strong><small>PAINEL DE GESTÃO</small></div></div>
-        <div className="nav-caption">MENU PRINCIPAL</div>
-        <button className={`nav-link ${isBooks ? 'active' : ''}`} onClick={() => setResource('books')}><span className="nav-icon">▤</span> Livros</button>
-        <button className={`nav-link ${!isBooks ? 'active' : ''}`} onClick={() => setResource('items')}><span className="nav-icon">▦</span> Items</button>
-        <div className="sidebar-bottom"><span className="status-dot" /> API REST <span className="api-port">:3000</span></div>
-      </aside>
+    <div style={styles.app}>
+      <header style={styles.header}>
+        <div>
+          <h1 style={styles.heading}>Biblioteca</h1>
+          <p style={styles.subtitle}>Gestão do catálogo de livros</p>
+        </div>
 
-      <main className="main-content">
-        <header className="topbar"><div><span className="breadcrumb">Biblioteca</span><span className="crumb-separator">/</span><strong>{isBooks ? 'Livros' : 'Items'}</strong></div><div className="topbar-right"><span className="online-dot" /> Gestão de biblioteca</div></header>
-        <section className="page-content">
-          <div className="page-heading"><div><div className="eyebrow">CATÁLOGO DA BIBLIOTECA</div><h1>{isBooks ? 'Gestão de livros' : 'Gestão de items'}</h1><p>{isBooks ? 'Consulta e gere os livros e respetivos autores.' : 'Consulta e gere os items da biblioteca.'}</p></div><button className="primary-button" onClick={openCreate}><span>＋</span> Adicionar {isBooks ? 'livro' : 'item'}</button></div>
+        <button onClick={handleLogout} style={styles.secondaryButton}>
+          Terminar sessão
+        </button>
+      </header>
 
-          <div className="stats-row"><div className="stat-card"><div className="stat-icon">{isBooks ? '▤' : '▦'}</div><div><span>Total de {countLabel}</span><strong>{loading ? '—' : records.length}</strong></div></div>{isBooks && <><div className="stat-card"><div className="stat-icon green">✓</div><div><span>Disponíveis</span><strong>{loading ? '—' : records.filter((r) => r.status === 'disponivel').length}</strong></div></div><div className="stat-card"><div className="stat-icon amber">↗</div><div><span>Emprestados</span><strong>{loading ? '—' : records.filter((r) => r.status === 'emprestado').length}</strong></div></div></>}</div>
+      <main style={styles.main}>
+        <section style={styles.toolbar}>
+          <div>
+            <h2>Livros</h2>
+            <p style={styles.subtitle}>
+              {filteredBooks.length} livro(s) encontrado(s)
+            </p>
+          </div>
 
-          {error && <Alert onClose={() => setError('')}>{error}<button className="retry-link" onClick={loadRecords}> Tentar novamente</button></Alert>}
-          {notice && <Alert type="success" onClose={() => setNotice('')}>{notice}</Alert>}
-
-          <section className="table-panel">
-            <div className="panel-heading"><div><h2>{isBooks ? 'Todos os livros' : 'Todos os items'}</h2><p>{visibleRecords.length} {countLabel} apresentados</p></div><button className="secondary-button" onClick={loadRecords} disabled={loading}>↻ Atualizar</button></div>
-            <div className="filters"><label className="search-box"><span>⌕</span><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={isBooks ? 'Pesquisar por título ou autor...' : 'Pesquisar por nome...'} /></label>{isBooks && <label className="status-select"><span>Estado:</span><select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}><option value="todos">Todos</option><option value="disponivel">Disponível</option><option value="emprestado">Emprestado</option><option value="danificado">Danificado</option></select></label>}</div>
-            {loading ? <Spinner label="A carregar registos da API..." /> : visibleRecords.length === 0 ? <div className="empty-state"><div className="empty-icon">⌕</div><h3>{records.length === 0 ? 'Ainda não existem registos' : 'Não foram encontrados resultados'}</h3><p>{records.length === 0 ? `Adiciona o primeiro ${isBooks ? 'livro' : 'item'} para começar.` : 'Experimenta alterar os termos de pesquisa ou os filtros.'}</p>{records.length === 0 && <button className="primary-button" onClick={openCreate}>＋ Adicionar {isBooks ? 'livro' : 'item'}</button>}</div> : (
-              <div className="table-scroll"><table><thead><tr><th>ID</th><th>{isBooks ? 'TÍTULO' : 'NOME'}</th>{isBooks && <><th>AUTOR</th><th>ESTADO</th></>}<th className="actions-heading">AÇÕES</th></tr></thead><tbody>{visibleRecords.map((record) => <tr key={record.id}><td className="id-cell">#{record.id}</td><td><button className="record-name" onClick={() => openDetails(record)}>{record.name}</button></td>{isBooks && <><td>{record.author}</td><td><span className={`status-badge status-${record.status}`}>{STATUS_LABELS[record.status] || record.status}</span></td></>}<td><div className="row-actions"><button onClick={() => openDetails(record)} title="Ver detalhes">Ver</button><button onClick={() => openEdit(record)} title="Editar">Editar</button><button className="delete-action" onClick={() => deleteRecord(record)} title="Eliminar">Eliminar</button></div></td></tr>)}</tbody></table></div>
-            )}
-          </section>
-          <footer className="page-footer">Biblioteca · Interface Web integrada com API REST</footer>
+          <button onClick={openCreateForm} style={styles.primaryButton}>
+            Adicionar livro
+          </button>
         </section>
+
+        <section style={styles.filters}>
+          <input
+            type="search"
+            placeholder="Pesquisar por título ou autor..."
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            style={styles.input}
+          />
+
+          <select
+            value={statusFilter}
+            onChange={(event) => setStatusFilter(event.target.value)}
+            style={styles.input}
+          >
+            <option value="todos">Todos os estados</option>
+            <option value="disponivel">Disponível</option>
+            <option value="emprestado">Emprestado</option>
+            <option value="danificado">Danificado</option>
+          </select>
+        </section>
+
+        {notice && (
+          <p role="status" style={styles.success}>
+            {notice}
+          </p>
+        )}
+
+        {error && (
+          <p role="alert" style={styles.error}>
+            {error}
+          </p>
+        )}
+
+        {loading ? (
+          <p style={styles.message}>A carregar livros...</p>
+        ) : filteredBooks.length === 0 ? (
+          <p style={styles.message}>Não foram encontrados livros.</p>
+        ) : (
+          <div style={styles.tableWrapper}>
+            <table style={styles.table}>
+              <thead>
+                <tr>
+                  <th style={styles.th}>Título</th>
+                  <th style={styles.th}>Autor</th>
+                  <th style={styles.th}>Estado</th>
+                  <th style={styles.th}>Ações</th>
+                </tr>
+              </thead>
+
+              <tbody>
+                {filteredBooks.map((book) => (
+                  <tr key={book.id}>
+                    <td style={styles.td}>{book.name}</td>
+                    <td style={styles.td}>{book.author}</td>
+                    <td style={styles.td}>
+                      {book.status === 'disponivel'
+                        ? 'Disponível'
+                        : book.status === 'emprestado'
+                          ? 'Emprestado'
+                          : 'Danificado'}
+                    </td>
+                    <td style={styles.td}>
+                      <div style={styles.actions}>
+                        <button
+                          onClick={() => openEditForm(book)}
+                          style={styles.secondaryButton}
+                        >
+                          Editar
+                        </button>
+
+                        <button
+                          onClick={() => handleDelete(book)}
+                          style={styles.dangerButton}
+                        >
+                          Eliminar
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <button onClick={loadBooks} style={styles.secondaryButton}>
+          Atualizar lista
+        </button>
       </main>
 
-      {(modal === 'create' || modal === 'edit') && <Modal title={`${modal === 'create' ? 'Adicionar' : 'Editar'} ${isBooks ? 'livro' : 'item'}`} onClose={() => setModal(null)}>
-        <form className="record-form" onSubmit={submitForm}>
-          <p className="form-intro">{modal === 'create' ? 'Preenche os campos para criar um novo registo.' : 'Altera os dados necessários e guarda as modificações.'}</p>
-          <label> {isBooks ? 'Título do livro' : 'Nome do item'} <span className="required">*</span><input autoFocus maxLength="120" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={isBooks ? 'Ex.: Os Lusíadas' : 'Nome do item'} /></label>
-          {isBooks && <><label>Autor <span className="required">*</span><input maxLength="120" value={form.author} onChange={(e) => setForm({ ...form, author: e.target.value })} placeholder="Nome do autor" /></label><label>Estado <span className="required">*</span><select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}><option value="disponivel">Disponível</option><option value="emprestado">Emprestado</option><option value="danificado">Danificado</option></select></label></>}
-          {fieldError && <Alert>{fieldError}</Alert>}
-          <div className="form-actions"><button type="button" className="secondary-button" onClick={() => setModal(null)} disabled={saving}>Cancelar</button><button type="submit" className="primary-button" disabled={saving}>{saving ? 'A guardar...' : modal === 'create' ? 'Criar registo' : 'Guardar alterações'}</button></div>
-        </form>
-      </Modal>}
+      {showForm && (
+        <div style={styles.overlay}>
+          <form onSubmit={handleSubmit} style={styles.modal}>
+            <h2>{editingId !== null ? 'Editar livro' : 'Adicionar livro'}</h2>
 
-      {modal === 'detail' && selected && <Modal title={isBooks ? 'Detalhes do livro' : 'Detalhes do item'} onClose={() => setModal(null)}>
-        <div className="detail-content"><div className="detail-cover">{isBooks ? '▤' : '▦'}</div><h3>{selected.name}</h3><div className="detail-list"><div><span>Identificador</span><strong>#{selected.id}</strong></div>{isBooks && <><div><span>Autor</span><strong>{selected.author}</strong></div><div><span>Estado</span><strong><span className={`status-badge status-${selected.status}`}>{STATUS_LABELS[selected.status] || selected.status}</span></strong></div></>}<div><span>Data de criação</span><strong>{selected.createdAt ? new Date(selected.createdAt).toLocaleString('pt-PT') : 'Não disponibilizada'}</strong></div></div><div className="form-actions"><button className="secondary-button" onClick={() => openEdit(selected)}>Editar</button><button className="danger-button" onClick={() => deleteRecord(selected)}>Eliminar</button></div></div>
-      </Modal>}
+            <label style={styles.label} htmlFor="bookName">
+              Título
+            </label>
+            <input
+              id="bookName"
+              required
+              maxLength={120}
+              value={form.name}
+              onChange={(event) =>
+                setForm({ ...form, name: event.target.value })
+              }
+              style={styles.input}
+            />
+
+            <label style={styles.label} htmlFor="bookAuthor">
+              Autor
+            </label>
+            <input
+              id="bookAuthor"
+              required
+              maxLength={120}
+              value={form.author}
+              onChange={(event) =>
+                setForm({ ...form, author: event.target.value })
+              }
+              style={styles.input}
+            />
+
+            <label style={styles.label} htmlFor="bookStatus">
+              Estado
+            </label>
+            <select
+              id="bookStatus"
+              value={form.status}
+              onChange={(event) =>
+                setForm({ ...form, status: event.target.value })
+              }
+              style={styles.input}
+            >
+              <option value="disponivel">Disponível</option>
+              <option value="emprestado">Emprestado</option>
+              <option value="danificado">Danificado</option>
+            </select>
+
+            <div style={styles.actions}>
+              <button type="submit" style={styles.primaryButton}>
+                Guardar
+              </button>
+
+              <button
+                type="button"
+                onClick={closeForm}
+                style={styles.secondaryButton}
+              >
+                Cancelar
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
+
+const styles = {
+  app: {
+    minHeight: '100vh',
+    background: '#f5f6fa',
+    color: '#202432',
+    fontFamily: 'Arial, sans-serif'
+  },
+  loginPage: {
+    minHeight: '100vh',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 20,
+    background: '#f5f6fa',
+    fontFamily: 'Arial, sans-serif'
+  },
+  loginCard: {
+    width: '100%',
+    maxWidth: 400,
+    padding: 32,
+    background: '#fff',
+    borderRadius: 12,
+    boxShadow: '0 4px 20px rgba(0,0,0,0.08)'
+  },
+  header: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 20,
+    padding: '20px 5%',
+    background: '#fff',
+    borderBottom: '1px solid #e5e7eb'
+  },
+  main: {
+    maxWidth: 1100,
+    margin: '30px auto',
+    padding: '0 20px'
+  },
+  heading: {
+    margin: 0,
+    fontSize: 28
+  },
+  subtitle: {
+    color: '#687080',
+    marginTop: 6
+  },
+  toolbar: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 16,
+    marginBottom: 24
+  },
+  filters: {
+    display: 'grid',
+    gridTemplateColumns: '2fr 1fr',
+    gap: 12,
+    marginBottom: 20
+  },
+  input: {
+    boxSizing: 'border-box',
+    width: '100%',
+    padding: '12px 14px',
+    border: '1px solid #d5d9e2',
+    borderRadius: 7,
+    fontSize: 15,
+    background: '#fff',
+    marginBottom: 14
+  },
+  label: {
+    display: 'block',
+    fontWeight: 600,
+    marginBottom: 7,
+    marginTop: 12
+  },
+  primaryButton: {
+    border: 0,
+    borderRadius: 7,
+    padding: '12px 18px',
+    background: '#2457c5',
+    color: '#fff',
+    cursor: 'pointer',
+    fontWeight: 600
+  },
+  secondaryButton: {
+    border: '1px solid #cbd1dc',
+    borderRadius: 7,
+    padding: '10px 14px',
+    background: '#fff',
+    color: '#303747',
+    cursor: 'pointer'
+  },
+  dangerButton: {
+    border: 0,
+    borderRadius: 7,
+    padding: '10px 14px',
+    background: '#b42318',
+    color: '#fff',
+    cursor: 'pointer'
+  },
+  tableWrapper: {
+    overflowX: 'auto',
+    background: '#fff',
+    borderRadius: 9,
+    marginBottom: 20
+  },
+  table: {
+    width: '100%',
+    borderCollapse: 'collapse',
+    textAlign: 'left'
+  },
+  th: {
+    padding: 14,
+    background: '#edf0f5',
+    borderBottom: '1px solid #dfe3eb'
+  },
+  td: {
+    padding: 14,
+    borderBottom: '1px solid #e8ebf0'
+  },
+  actions: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 12
+  },
+  message: {
+    padding: 24,
+    textAlign: 'center',
+    color: '#687080'
+  },
+  error: {
+    padding: 12,
+    borderRadius: 7,
+    background: '#fde8e7',
+    color: '#a11b14'
+  },
+  success: {
+    padding: 12,
+    borderRadius: 7,
+    background: '#e5f6eb',
+    color: '#176b38'
+  },
+  overlay: {
+    position: 'fixed',
+    inset: 0,
+    zIndex: 10,
+    display: 'flex',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+    background: 'rgba(0,0,0,0.45)'
+  },
+  modal: {
+    boxSizing: 'border-box',
+    width: '100%',
+    maxWidth: 480,
+    padding: 28,
+    borderRadius: 12,
+    background: '#fff',
+    boxShadow: '0 8px 30px rgba(0,0,0,0.15)'
+  }
+};
